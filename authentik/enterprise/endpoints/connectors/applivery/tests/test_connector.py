@@ -150,7 +150,7 @@ class TestAppliveryConnector(APITestCase):
             },
         )
 
-        # Two devices both named "iPhone" with different serials become distinct Device rows
+        # Two devices sharing the display name "iPhone" with different serials become distinct rows
         iphone_1 = Device.objects.get(identifier="FVF11111AAAA")
         iphone_2 = Device.objects.get(identifier="FVF22222BBBB")
         self.assertEqual(iphone_1.name, "iPhone")
@@ -160,8 +160,8 @@ class TestAppliveryConnector(APITestCase):
         # Absent compliance produces no key
         self.assertNotIn("compliance", iphone_1.facts.data["vendor"]["applivery.io"])
 
-        # AOSP device without serial falls back to UDID;
-        # no hardware block; no MAC -> empty interfaces; healthy compliance -> is_compliant=True
+        # AOSP device without serial falls back to UDID, omits the hardware block,
+        # keeps interfaces empty without a MAC, and maps healthy compliance to is_compliant=True
         android = Device.objects.get(identifier="ABCDEF01-2345-6789-ABCD-EF0123456789")
         self.assertNotIn("hardware", android.facts.data)
         self.assertEqual(
@@ -382,7 +382,7 @@ class TestAppliveryConnector(APITestCase):
             with self.assertRaises(ConnectorSyncException):
                 controller.sync_endpoints()
 
-        # Non-advancing nextPage stops cleanly instead of looping infinitely
+        # Non-advancing nextPage stops after one request instead of looping infinitely
         stuck_page = deepcopy(TEST_PAGE_1)
         stuck_page["data"]["items"] = [stuck_page["data"]["items"][0]]
         stuck_page["data"]["hasNextPage"] = True

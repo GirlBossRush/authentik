@@ -34,9 +34,9 @@ _OS_FAMILY_MAP: dict[str, OSFamily] = {
     "linux": OSFamily.linux,
 }
 
-# Policy fields are per-platform; exactly one platform's set is populated per device.
-# The `applied`/`device` variants carry what is actually on the device, which can lag
-# the assigned policy.
+# Policy fields are per-platform. Each device populates one platform's set.
+# The `applied` and `device` variants report the policy installed on the device.
+# That installed policy can lag the assigned policy.
 _POLICY_FIELDS = (
     "emmPolicy",
     "admPolicy",
@@ -78,7 +78,7 @@ class AppliveryController(BaseController[DBC]):
     def _url(self, path: str) -> str:
         return f"{self._base_url}/organizations/{self.connector.organization_id}{path}"
 
-    # --- fetching ---------------------------------------------------------------
+    # region Fetching
 
     def _paginate_devices(self) -> Iterator[dict[str, Any]]:
         """Yield device records across the segment tree.
@@ -145,10 +145,9 @@ class AppliveryController(BaseController[DBC]):
     def _segment_paths(self) -> dict[int, list[str]] | None:
         """Map segment ID to its path of names from the root.
 
-        Segments come back as one unpaginated tree; IDs are integers and there is no
-        parent field, so the hierarchy is only in the nesting. Returns `None` on
-        failure so callers skip access-group assignment rather than creating numeric
-        fallback groups.
+        Segments come back as one unpaginated tree. IDs are integers with no parent
+        field, so nesting defines the hierarchy. Returns `None` on failure so callers
+        skip access-group assignment rather than creating numeric fallback groups.
         """
         try:
             res = self._session.get(self._url("/segments"))
@@ -158,7 +157,7 @@ class AppliveryController(BaseController[DBC]):
                 self.logger.warning("Applivery segments endpoint returned error payload")
                 return None
         except RequestException as exc:
-            # Inventory is worth more than grouping; carry on without it.
+            # Keep syncing inventory even when segment lookup fails.
             self.logger.warning("Failed to fetch segments", exc=exc)
             return None
 
@@ -173,14 +172,16 @@ class AppliveryController(BaseController[DBC]):
         walk((payload.get("data") or {}).get("children"), [])
         return paths
 
-    # --- sync -------------------------------------------------------------------
+    # endregion
+
+    # region Sync
 
     def sync_endpoints(self) -> None:
         segment_paths: dict[int, list[str]] | None = (
             self._segment_paths() if self.connector.map_segments_access_group else None
         )
         for raw in self._paginate_devices():
-            # `enrollment` records are pending enrollment tokens, not hardware.
+            # `enrollment` records represent pending tokens before hardware checks in.
             if raw.get("subType") == "enrollment":
                 continue
             identifier = self.device_identifier(raw)
@@ -218,11 +219,13 @@ class AppliveryController(BaseController[DBC]):
             self.map_access_group(raw, device, segment_paths)
         connection.create_snapshot(self.convert_device_data(raw, segment_paths))
 
-    # --- identity ---------------------------------------------------------------
+    # endregion
+
+    # region Identity
 
     def device_identifier(self, raw: dict[str, Any]) -> str | None:
         """Serial first, so the device merges with Agent/Chrome/Fleet/Intune records for
-        the same hardware. Android and BYOD enrollments often omit it."""
+        the same hardware. Android and BYOD enrollments can omit it."""
         summary = raw.get("summary") or {}
         for candidate in (summary.get("serialNumber"), summary.get("udid"), raw.get("id")):
             if candidate:
@@ -235,12 +238,15 @@ class AppliveryController(BaseController[DBC]):
             raw.get("displayName") or summary.get("name") or summary.get("hostname") or identifier
         )
         # Device.get_or_create matches Q(identifier) | Q(name) and only *prefers* the
-        # identifier match, so two devices both named "iPhone" would collapse onto one row.
+        # identifier match, so two devices sharing the display name "iPhone" would
+        # collapse onto one row.
         if Device.objects.filter(name=name).exclude(identifier=identifier).exists():
             name = f"{name} ({identifier})"
         return name
 
-    # --- mapping ----------------------------------------------------------------
+    # endregion
+
+    # region Mapping
 
     def map_users(self, raw: dict[str, Any], device: Device) -> None:
         """Bind the assigned Applivery user and prune stale bindings created by this
@@ -285,7 +291,9 @@ class AppliveryController(BaseController[DBC]):
         device.access_group = group
         device.save(update_fields=["access_group"])
 
-    # --- facts ------------------------------------------------------------------
+    # endregion
+
+    # region Facts
 
     @staticmethod
     def os_family(summary: dict[str, Any]) -> OSFamily:
@@ -371,7 +379,7 @@ class AppliveryController(BaseController[DBC]):
                 "type": raw.get("type") or None,
                 "udid": (summary.get("udid") or "").lower() or None,
                 "imei": summary.get("imei") or None,
-                # Applivery defines no values for `state`; stored verbatim, never parsed.
+                # Applivery defines no enum for `state`. Store it verbatim without parsing.
                 "state": raw.get("state"),
                 # `summary.compliance` shape:
                 # {"isCompliance": bool, "details": [...], "security": str, "securityDetails": []}
@@ -409,3 +417,5 @@ class AppliveryController(BaseController[DBC]):
         facts = DeviceFacts(data=data)
         facts.is_valid(raise_exception=True)
         return facts.validated_data
+
+    # endregion

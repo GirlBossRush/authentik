@@ -24,8 +24,8 @@ VENDOR_PREFIX = "deviceconnection__devicefactsnapshot__data__vendor__applivery.i
 
 class AppliveryStageView(MTLSStageView):
     def get_authorities(self):
-        # Applivery delivers certificates issued by the customer's own CA over SCEP/NDES;
-        # the CA is configured on the connector, falling back to the brand's certificates.
+        # Applivery delivers certificates issued by the customer's own CA over SCEP/NDES.
+        # Read the CA from the connector first, then fall back to the brand's certificates.
         stage: EndpointStage = self.executor.current_stage
         cas = CertificateKeyPair.objects.filter(appliveryconnector=stage.connector_id)
         if cas.exists():
@@ -47,7 +47,7 @@ class AppliveryStageView(MTLSStageView):
             raw_values.extend(san_ext.value.get_values_for_type(UniformResourceIdentifier))
             raw_values.extend(san_ext.value.get_values_for_type(DNSName))
         except ExtensionNotFound:
-            # SAN is optional; fall back to CN-derived identifiers only.
+            # SAN is optional. Fall back to CN-derived identifiers when absent.
             pass
         return [
             normalized
@@ -62,7 +62,7 @@ class AppliveryStageView(MTLSStageView):
         device = None
         if values:
             # `Device.identifier` preserves uppercase hardware serials so devices merge with
-            # Agent/Fleet/Intune; annotate Lower("identifier") for case-insensitive CN match.
+            # Agent/Fleet/Intune. Annotate Lower("identifier") for case-insensitive CN match.
             # Keep `deviceconnection__connector` inside each Q branch so Django binds the
             # connector filter and snapshot lookup to the same `deviceconnection` join.
             device = (
