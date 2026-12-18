@@ -27,12 +27,17 @@ class AppliveryStageView(MTLSStageView):
         # Applivery delivers certificates issued by the customer's own CA over SCEP/NDES.
         # Read the CA from the connector first, then fall back to the brand's certificates.
         stage: EndpointStage = self.executor.current_stage
+
         cas = CertificateKeyPair.objects.filter(appliveryconnector=stage.connector_id)
+
         if cas.exists():
             return cas.order_by("name")
+
         brand: Brand = self.request.brand
+
         if brand.client_certificates.exists():
             return brand.client_certificates.order_by("name")
+
         return None
 
     def get_device_ids(self, cert: Certificate) -> list[str]:
@@ -41,14 +46,18 @@ class AppliveryStageView(MTLSStageView):
         Subject is `CN={{device.serialNumber}}` and the SAN URI
         `urn:device:applivery:id:{{device.id}}`, per the documented profile.
         """
+
         raw_values = [x.value for x in cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)]
+
         try:
             san_ext = cert.extensions.get_extension_for_class(SubjectAlternativeName)
+
             raw_values.extend(san_ext.value.get_values_for_type(UniformResourceIdentifier))
             raw_values.extend(san_ext.value.get_values_for_type(DNSName))
         except ExtensionNotFound:
             # SAN is optional. Fall back to CN-derived identifiers when absent.
             pass
+
         return [
             normalized
             for value in raw_values
@@ -58,8 +67,11 @@ class AppliveryStageView(MTLSStageView):
     def lookup_device(self, cert: Certificate, mode: StageMode):
         stage: EndpointStage = self.executor.current_stage
         values = self.get_device_ids(cert)
+
         self.logger.debug("Looking for devices", applivery_device_id=values)
+
         device = None
+
         if values:
             # `Device.identifier` preserves uppercase hardware serials so devices merge with
             # Agent/Fleet/Intune. Annotate Lower("identifier") for case-insensitive CN match.
@@ -81,21 +93,30 @@ class AppliveryStageView(MTLSStageView):
                         identifier_lower__in=values,
                     )
                 )
+                # Ensures deterministic selection when multiple devices match.
+                .order_by("identifier")
                 .first()
             )
+
         if not device and mode == StageMode.REQUIRED:
             raise PermissionDenied("Failed to find device")
+
         self.executor.plan.context[PLAN_CONTEXT_DEVICE] = device
         self.executor.plan.context[PLAN_CONTEXT_CERTIFICATE] = self._cert_to_dict(cert)
+
         return self.executor.stage_ok()
 
     def dispatch(self, request, *args, **kwargs):
         stage: EndpointStage = self.executor.current_stage
+
         try:
             cert = self.get_cert(stage.mode)
+
             if not cert:
                 return self.executor.stage_ok()
+
             self.logger.debug("Received certificate", cert=fingerprint_sha256(cert))
+
             return self.lookup_device(cert, stage.mode)
         except PermissionDenied as exc:
             return self.executor.stage_invalid(error_message=exc.detail)

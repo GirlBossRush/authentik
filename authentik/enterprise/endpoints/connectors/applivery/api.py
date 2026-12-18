@@ -15,6 +15,7 @@ class AppliveryConnectorSerializer(EnterpriseRequiredMixin, ConnectorSerializer)
 
     def validate_organization_id(self, value: str) -> str:
         cleaned = value.strip()
+
         if (
             not cleaned
             or any(ch in cleaned for ch in ("/", "@", "?", "#"))
@@ -26,6 +27,7 @@ class AppliveryConnectorSerializer(EnterpriseRequiredMixin, ConnectorSerializer)
                     "special characters (do not paste the full Service Account email)."
                 )
             )
+
         return cleaned
 
     class Meta(ConnectorSerializer.Meta):

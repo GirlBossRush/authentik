@@ -22,12 +22,15 @@ class AppliveryConnector(Connector):
         default="https://api.applivery.io/v1",
         help_text=_("Base URL of the Applivery API."),
     )
+
     organization_id = models.TextField(
         help_text=_("Applivery Organization ID to synchronize devices from."),
     )
+
     token = models.TextField(
         help_text=_("Applivery Service Account token."),
     )
+
     headers_mapping = models.ForeignKey(
         "authentik_events.NotificationWebhookMapping",
         on_delete=models.SET_DEFAULT,
@@ -43,6 +46,7 @@ class AppliveryConnector(Connector):
 
     map_users = models.BooleanField(default=True)
     map_segments_access_group = models.BooleanField(default=False)
+
     include_raw_payload = models.BooleanField(
         default=False,
         help_text=_(

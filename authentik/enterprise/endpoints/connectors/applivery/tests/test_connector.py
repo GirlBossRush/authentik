@@ -21,6 +21,8 @@ from authentik.events.models import NotificationWebhookMapping
 from authentik.lib.generators import generate_id
 from authentik.lib.tests.utils import load_fixture
 
+# region Constants
+
 TEST_PAGE_1 = loads(load_fixture("fixtures/devices_page_1.json"))
 TEST_PAGE_2 = loads(load_fixture("fixtures/devices_page_2.json"))
 TEST_SEGMENTS = loads(load_fixture("fixtures/segments.json"))
@@ -29,10 +31,15 @@ ORG_ID = "507f1f77bcf86cd799439011"
 DEVICES_URL = f"http://localhost/v1/organizations/{ORG_ID}/mdm/devices"
 SEGMENTS_URL = f"http://localhost/v1/organizations/{ORG_ID}/segments"
 
+# endregion
+
 
 class TestAppliveryConnector(APITestCase):
+    # region Setup
+
     def setUp(self):
         self.token = generate_id()
+
         self.connector = AppliveryConnector.objects.create(
             name=generate_id(),
             url="http://localhost/v1",
@@ -47,18 +54,25 @@ class TestAppliveryConnector(APITestCase):
             f"{DEVICES_URL}?page=1&limit=100&sort=createdAt%3Aasc&subType=device&expandTo=children",
             json=TEST_PAGE_1 if page_1 is None else page_1,
         )
+
         mock.get(
             f"{DEVICES_URL}?page=2&limit=100&sort=createdAt%3Aasc&subType=device&expandTo=children",
             json=TEST_PAGE_2 if page_2 is None else page_2,
         )
+
         mock.get(
             SEGMENTS_URL,
             json=TEST_SEGMENTS if segments is None else segments,
         )
 
+    # endregion
+
+    # region Sync
+
     def test_sync_full(self):
         alice = create_test_user(email="alice@example.com")
         controller = self.connector.controller(self.connector)
+
         with Mocker() as mock:
             self._mock_full_sync(mock)
             controller.sync_endpoints()
@@ -69,15 +83,18 @@ class TestAppliveryConnector(APITestCase):
 
         # macOS device with full summary, compliance, policies, segment path, and user binding
         mac = Device.objects.get(identifier="C02ZN123MD6R")
+
         self.assertEqual(mac.name, "macbook-alice")
         self.assertIsNotNone(mac.access_group)
         self.assertEqual(mac.access_group.name, "Engineering / Mobile")
         self.assertEqual(mac.access_group.attributes[SEGMENT_ID_ATTRIBUTE], 101)
+
         self.assertTrue(
             DeviceUserBinding.objects.filter(
                 target=mac, user=alice, connector=self.connector, is_primary=True
             ).exists()
         )
+
         self.assertEqual(
             mac.facts.data,
             {
@@ -150,28 +167,33 @@ class TestAppliveryConnector(APITestCase):
             },
         )
 
-        # Two devices sharing the display name "iPhone" with different serials become distinct rows
+        # Two devices with the same display name are distinguished by their identifiers.
         iphone_1 = Device.objects.get(identifier="FVF11111AAAA")
         iphone_2 = Device.objects.get(identifier="FVF22222BBBB")
+
         self.assertEqual(iphone_1.name, "iPhone")
         self.assertEqual(iphone_2.name, "iPhone (FVF22222BBBB)")
         self.assertEqual(iphone_1.access_group.name, "Sales / Mobile")
         self.assertEqual(iphone_2.access_group.name, "Engineering / Mobile")
+
         # Absent compliance produces no key
         self.assertNotIn("compliance", iphone_1.facts.data["vendor"]["applivery.io"])
 
         # AOSP device without serial falls back to UDID, omits the hardware block,
         # keeps interfaces empty without a MAC, and maps healthy compliance to is_compliant=True
         android = Device.objects.get(identifier="ABCDEF01-2345-6789-ABCD-EF0123456789")
+
         self.assertNotIn("hardware", android.facts.data)
         self.assertEqual(
             android.facts.data["network"],
             {"hostname": "Google sdk_gphone64_arm64", "interfaces": []},
         )
+
         self.assertEqual(android.facts.data["os"], {"family": "android", "name": "aosp"})
         self.assertTrue(android.facts.data["vendor"]["applivery.io"]["is_compliant"])
         self.assertEqual(android.facts.data["vendor"]["applivery.io"]["imei"], "867400022047199")
         self.assertEqual(android.facts.data["vendor"]["applivery.io"]["type"], "aosp")
+
         # Unmatched mdmUser email creates no binding
         self.assertFalse(DeviceUserBinding.objects.filter(target=android).exists())
 
@@ -182,6 +204,7 @@ class TestAppliveryConnector(APITestCase):
     def test_cross_connector_merge(self):
         agent_connector = AgentConnector.objects.create(name=generate_id())
         existing = Device.objects.create(identifier="C02ZN123MD6R", name="macbook-alice")
+
         DeviceConnection.objects.create(device=existing, connector=agent_connector).create_snapshot(
             {
                 "disks": [
@@ -192,13 +215,17 @@ class TestAppliveryConnector(APITestCase):
         )
 
         controller = self.connector.controller(self.connector)
+
         with Mocker() as mock:
             self._mock_full_sync(mock)
             controller.sync_endpoints()
 
         existing.refresh_from_db()
+
         self.assertEqual(DeviceConnection.objects.filter(device=existing).count(), 2)
+
         merged = existing.facts.data
+
         self.assertIn("goauthentik.io/agent", merged["vendor"])
         self.assertIn("applivery.io", merged["vendor"])
         self.assertEqual(len(merged["disks"]), 1)
@@ -208,16 +235,19 @@ class TestAppliveryConnector(APITestCase):
         mapping = NotificationWebhookMapping.objects.create(
             name=generate_id(), expression='return {"X-Custom": "from-mapping"}'
         )
+
         self.connector.headers_mapping = mapping
         self.connector.map_segments_access_group = False
         self.connector.save()
 
         controller = self.connector.controller(self.connector)
+
         with Mocker() as mock:
             self._mock_full_sync(mock)
             controller.sync_endpoints()
 
         self.assertEqual(mock.call_count, 2)
+
         for req in mock.request_history:
             self.assertEqual(req.headers["Authorization"], f"Bearer {self.token}")
             self.assertEqual(req.headers["X-Custom"], "from-mapping")
@@ -228,16 +258,20 @@ class TestAppliveryConnector(APITestCase):
         page_1["data"]["nextPage"] = None
 
         controller = self.connector.controller(self.connector)
+
         with Mocker() as mock:
             self._mock_full_sync(mock, page_1=page_1)
             controller.sync_endpoints()
 
         mac = Device.objects.get(identifier="C02ZN123MD6R")
+
         self.assertNotIn("raw", mac.facts.data["vendor"]["applivery.io"])
 
         self.connector.include_raw_payload = True
         self.connector.save()
+
         controller = self.connector.controller(self.connector)
+
         with Mocker() as mock:
             self._mock_full_sync(mock, page_1=page_1)
             controller.sync_endpoints()
@@ -247,25 +281,32 @@ class TestAppliveryConnector(APITestCase):
             {"rawPlatformBlob": "large-apple-payload"},
         )
 
+    # endregion
+
+    # region Segments
+
     def test_segments_failure_does_not_create_numeric_groups(self):
         page_1 = deepcopy(TEST_PAGE_1)
         page_1["data"]["hasNextPage"] = False
         page_1["data"]["nextPage"] = None
 
         controller = self.connector.controller(self.connector)
+
         with Mocker() as mock:
             mock.get(
                 f"{DEVICES_URL}?page=1&limit=100&sort=createdAt%3Aasc&subType=device&expandTo=children",
                 json=page_1,
             )
             mock.get(SEGMENTS_URL, status_code=500)
+
             controller.sync_endpoints()
 
         mac = Device.objects.get(identifier="C02ZN123MD6R")
+
         self.assertIsNone(mac.access_group)
         self.assertEqual(DeviceAccessGroup.objects.count(), 0)
 
-    def test_segment_rename_and_existing_access_group_preserved(self):
+    def test_segment_rename_follows_applivery_and_preserves_manual_group(self):
         page_1 = deepcopy(TEST_PAGE_1)
         page_1["data"]["hasNextPage"] = False
         page_1["data"]["nextPage"] = None
@@ -275,21 +316,62 @@ class TestAppliveryConnector(APITestCase):
             name="Old Org / Mobile",
             attributes={SEGMENT_ID_ATTRIBUTE: 101},
         )
+
         # Pre-existing device with manually assigned access group
         manual_group = DeviceAccessGroup.objects.create(name="Manual Group")
         Device.objects.create(identifier="FVF11111AAAA", name="iPhone", access_group=manual_group)
 
         controller = self.connector.controller(self.connector)
+
         with Mocker() as mock:
             self._mock_full_sync(mock, page_1=page_1)
             controller.sync_endpoints()
 
         mac = Device.objects.get(identifier="C02ZN123MD6R")
         self.assertEqual(mac.access_group, existing_seg_group)
-        self.assertFalse(DeviceAccessGroup.objects.filter(name="Engineering / Mobile").exists())
+
+        # The group is reused by segment ID and renamed to the current Applivery path,
+        # so a later segment reusing "Old Org / Mobile" cannot claim it.
+        existing_seg_group.refresh_from_db()
+
+        self.assertEqual(existing_seg_group.name, "Engineering / Mobile")
+        self.assertEqual(DeviceAccessGroup.objects.filter(name="Engineering / Mobile").count(), 1)
 
         iphone = Device.objects.get(identifier="FVF11111AAAA")
         self.assertEqual(iphone.access_group, manual_group)
+
+    def test_does_not_hijack_a_group_owned_by_another_segment(self):
+        """A segment renamed in Applivery can free its name for a different segment.
+        Until the old segment syncs and releases it, the new segment mustn't take
+        over the group that still stores the old segment ID."""
+
+        page_1 = deepcopy(TEST_PAGE_1)
+        page_1["data"]["hasNextPage"] = False
+        page_1["data"]["nextPage"] = None
+
+        stale_owner = DeviceAccessGroup.objects.create(
+            name="Engineering / Mobile",
+            attributes={SEGMENT_ID_ATTRIBUTE: 999},
+        )
+
+        controller = self.connector.controller(self.connector)
+
+        with Mocker() as mock:
+            self._mock_full_sync(mock, page_1=page_1)
+            controller.sync_endpoints()
+
+        stale_owner.refresh_from_db()
+        self.assertEqual(stale_owner.attributes[SEGMENT_ID_ATTRIBUTE], 999)
+
+        mac = Device.objects.get(identifier="C02ZN123MD6R")
+
+        self.assertNotEqual(mac.access_group, stale_owner)
+        self.assertEqual(mac.access_group.name, "Engineering / Mobile (101)")
+        self.assertEqual(mac.access_group.attributes[SEGMENT_ID_ATTRIBUTE], 101)
+
+    # endregion
+
+    # region User mapping
 
     def test_user_mapping_reassignment_and_disabled(self):
         alice = create_test_user(email="alice@example.com")
@@ -302,15 +384,18 @@ class TestAppliveryConnector(APITestCase):
         page_1["data"]["nextPage"] = None
 
         controller = self.connector.controller(self.connector)
+
         with Mocker() as mock:
             self._mock_full_sync(mock, page_1=page_1)
             controller.sync_endpoints()
 
         mac = Device.objects.get(identifier="C02ZN123MD6R")
+
         # Add a manual binding (`connector=None`) that must never be deleted by sync
         manual_binding = DeviceUserBinding.objects.create(
             target=mac, user=manual_user, connector=None, is_primary=False, order=1
         )
+
         self.assertTrue(
             DeviceUserBinding.objects.filter(
                 target=mac, user=alice, connector=self.connector
@@ -319,6 +404,7 @@ class TestAppliveryConnector(APITestCase):
 
         # Reassign device to Bob in Applivery
         page_1["data"]["items"][0]["mdmUser"]["email"] = "bob@example.com"
+
         with Mocker() as mock:
             self._mock_full_sync(mock, page_1=page_1)
             controller.sync_endpoints()
@@ -337,6 +423,7 @@ class TestAppliveryConnector(APITestCase):
 
         # Unassign user in Applivery
         page_1["data"]["items"][0].pop("mdmUser")
+
         with Mocker() as mock:
             self._mock_full_sync(mock, page_1=page_1)
             controller.sync_endpoints()
@@ -348,6 +435,7 @@ class TestAppliveryConnector(APITestCase):
 
     def test_map_users_disabled(self):
         create_test_user(email="alice@example.com")
+
         self.connector.map_users = False
         self.connector.map_segments_access_group = False
         self.connector.save()
@@ -358,6 +446,7 @@ class TestAppliveryConnector(APITestCase):
         page_1["data"]["nextPage"] = None
 
         controller = self.connector.controller(self.connector)
+
         with Mocker() as mock:
             self._mock_full_sync(mock, page_1=page_1)
             controller.sync_endpoints()
@@ -365,20 +454,27 @@ class TestAppliveryConnector(APITestCase):
         mac = Device.objects.get(identifier="C02ZN123MD6R")
         self.assertFalse(DeviceUserBinding.objects.filter(target=mac).exists())
 
+    # endregion
+
+    # region Error handling
+
     def test_error_handling_and_pagination_guards(self):
         self.connector.map_segments_access_group = False
         self.connector.save()
+
         controller = self.connector.controller(self.connector)
 
         for status_code in (401, 500):
             with Mocker() as mock:
                 mock.get(DEVICES_URL, status_code=status_code)
+
                 with self.assertRaises(ConnectorSyncException):
                     controller.sync_endpoints()
 
         # HTTP 200 with status: false raises ConnectorSyncException
         with Mocker() as mock:
             mock.get(DEVICES_URL, json={"status": False, "error": "forbidden"})
+
             with self.assertRaises(ConnectorSyncException):
                 controller.sync_endpoints()
 
@@ -387,19 +483,25 @@ class TestAppliveryConnector(APITestCase):
         stuck_page["data"]["items"] = [stuck_page["data"]["items"][0]]
         stuck_page["data"]["hasNextPage"] = True
         stuck_page["data"]["nextPage"] = 1
+
         with Mocker() as mock:
             mock.get(DEVICES_URL, json=stuck_page)
+
             controller.sync_endpoints()
+
             self.assertEqual(mock.call_count, 1)
 
     def test_total_docs_pagination_without_has_next_page(self):
         """Real GET /mdm/devices returns only `items` and `totalDocs` (no `hasNextPage`)."""
+
         self.connector.map_segments_access_group = False
         self.connector.save()
+
         item_1 = deepcopy(TEST_PAGE_1["data"]["items"][0])
         item_2 = deepcopy(TEST_PAGE_1["data"]["items"][1])
 
         controller = self.connector.controller(self.connector)
+
         with (
             patch(
                 "authentik.enterprise.endpoints.connectors.applivery.controller.PAGE_SIZE",
@@ -415,7 +517,9 @@ class TestAppliveryConnector(APITestCase):
                 f"{DEVICES_URL}?page=2&limit=1&sort=createdAt%3Aasc&subType=device&expandTo=children",
                 json={"status": True, "data": {"items": [item_2], "totalDocs": 2}},
             )
+
             controller.sync_endpoints()
+
             self.assertEqual(mock.call_count, 2)
 
         self.assertTrue(Device.objects.filter(identifier="C02ZN123MD6R").exists())
@@ -430,23 +534,39 @@ class TestAppliveryConnector(APITestCase):
         bad_item["id"] = "6601a1b2c3d4e5f600000bad"
         bad_item["summary"]["serialNumber"] = "BAD-SERIAL-1"
         bad_item["summary"]["macAddress"] = {"not": "a-string"}  # fails CharField validation
+
         good_item = page["data"]["items"][1]
         page["data"]["items"] = [bad_item, good_item]
         page["data"]["hasNextPage"] = False
         page["data"]["nextPage"] = None
 
         controller = self.connector.controller(self.connector)
+
         with Mocker() as mock:
             mock.get(DEVICES_URL, json=page)
             controller.sync_endpoints()
 
         self.assertTrue(Device.objects.filter(identifier="FVF11111AAAA").exists())
 
+        # A failing device keeps its row and connection. Only the snapshot is skipped.
+        # This lets the device stay visible in the UI even if it fails validation during the sync.
+        bad = Device.objects.get(identifier="BAD-SERIAL-1")
+
+        self.assertTrue(
+            DeviceConnection.objects.filter(device=bad, connector=self.connector).exists()
+        )
+        self.assertEqual(bad.facts.data, {})
+
+    # endregion
+
+    # region API
+
     def test_api_enterprise_write_only_token_and_org_validation(self):
         admin = create_test_admin_user()
         self.client.force_login(admin)
 
         url = reverse("authentik_api:appliveryconnector-list")
+
         payload = {
             "name": generate_id(),
             "url": "https://api.applivery.io/v1",
@@ -454,9 +574,10 @@ class TestAppliveryConnector(APITestCase):
             "token": generate_id(),
         }
 
-        # Without enterprise license, creation is rejected
+        # No enterprise license? Reject creation...
         invalid_summary = MagicMock()
         invalid_summary.status.is_valid = False
+
         with patch(
             "authentik.enterprise.license.LicenseKey.cached_summary",
             return_value=invalid_summary,
@@ -464,9 +585,10 @@ class TestAppliveryConnector(APITestCase):
             res = self.client.post(url, data=payload)
             self.assertEqual(res.status_code, 400)
 
-        # With valid enterprise license
+        # Otherwise with a valid enterprise license, creation proceeds and org ID can be validated.
         valid_summary = MagicMock()
         valid_summary.status.is_valid = True
+
         with patch(
             "authentik.enterprise.license.LicenseKey.cached_summary",
             return_value=valid_summary,
@@ -478,6 +600,10 @@ class TestAppliveryConnector(APITestCase):
 
             res = self.client.post(url, data={**payload, "organization_id": f"  {ORG_ID}  "})
             self.assertEqual(res.status_code, 201)
+
             body = res.json()
+
             self.assertEqual(body["organization_id"], ORG_ID)
             self.assertNotIn("token", body)
+
+    # endregion

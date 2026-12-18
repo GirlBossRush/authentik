@@ -19,7 +19,12 @@ from authentik.events.utils import sanitize_item
 from authentik.lib.utils.http import get_http_session
 from authentik.policies.utils import delete_none_values
 
+# region Constants
+
 PAGE_SIZE = 100
+# Hard stop in case a tenant ignores `page` and reports no `totalDocs`.
+MAX_PAGES = 1000
+
 SEGMENT_ID_ATTRIBUTE = "io.goauthentik.endpoints.connectors.applivery.segment_id"
 
 _OS_FAMILY_MAP: dict[str, OSFamily] = {
@@ -49,14 +54,20 @@ _POLICY_FIELDS = (
     "deviceWinPolicy",
 )
 
+# endregion
+
 
 class AppliveryController(BaseController[DBC]):
     def __init__(self, connector: DBC) -> None:
         super().__init__(connector)
+
         self._base_url = self.connector.url.rstrip("/")
+
         self._session = get_http_session()
+
         self._session.headers["Authorization"] = f"Bearer {self.connector.token}"
         self._session.headers["Accept"] = "application/json"
+
         if self.connector.headers_mapping:
             self._session.headers.update(
                 sanitize_item(
@@ -87,39 +98,60 @@ class AppliveryController(BaseController[DBC]):
         child segments. `GET /mdm/devices` returns `{"items": [...], "totalDocs": N}`
         without `hasNextPage`/`nextPage`, though we also support `hasNextPage` if present.
         """
+
         page = 1
         fetched = 0
+
         try:
             while True:
+                if page > MAX_PAGES:
+                    self.logger.warning(
+                        "Applivery pagination exceeded the page limit, stopping",
+                        page=page,
+                        max_pages=MAX_PAGES,
+                    )
+                    break
+
                 res = self._session.get(
                     self._url("/mdm/devices"),
                     params={
                         "page": page,
                         "limit": PAGE_SIZE,
                         "sort": "createdAt:asc",
+                        # Avoids downloading pending enrollment tokens.
                         "subType": "device",
                         "expandTo": "children",
                     },
                 )
+
                 res.raise_for_status()
+
                 payload = res.json()
+
                 if not isinstance(payload, dict) or payload.get("status") is False:
                     raise ConnectorSyncException(
                         f"Applivery API returned an error payload on page {page}"
                     )
+
                 body = payload.get("data") or {}
                 items = body.get("items") or []
+
                 if page == 1 and not items:
                     self.logger.warning(
                         "Applivery returned no devices. Check that the service account holds "
                         "mdm.global.device.list and has been granted a Segment permission on "
                         "the Global segment.",
                     )
+
                 self.logger.info("Got devices", page=page, count=len(items))
+
                 yield from items
+
                 fetched += len(items)
+
                 if not items:
                     break
+
                 if "hasNextPage" in body:
                     if not body.get("hasNextPage"):
                         break
@@ -139,6 +171,7 @@ class AppliveryController(BaseController[DBC]):
                     ) < PAGE_SIZE:
                         break
                     page += 1
+
         except RequestException as exc:
             raise ConnectorSyncException(exc) from exc
 
@@ -149,15 +182,18 @@ class AppliveryController(BaseController[DBC]):
         field, so nesting defines the hierarchy. Returns `None` on failure so callers
         skip access-group assignment rather than creating numeric fallback groups.
         """
+
         try:
             res = self._session.get(self._url("/segments"))
             res.raise_for_status()
+
             payload = res.json()
+
             if not isinstance(payload, dict) or payload.get("status") is False:
                 self.logger.warning("Applivery segments endpoint returned error payload")
                 return None
         except RequestException as exc:
-            # Keep syncing inventory even when segment lookup fails.
+            # We keep syncing inventory even after segment lookup fails.
             self.logger.warning("Failed to fetch segments", exc=exc)
             return None
 
@@ -170,6 +206,7 @@ class AppliveryController(BaseController[DBC]):
                 walk(node.get("children"), path)
 
         walk((payload.get("data") or {}).get("children"), [])
+
         return paths
 
     # endregion
@@ -180,19 +217,25 @@ class AppliveryController(BaseController[DBC]):
         segment_paths: dict[int, list[str]] | None = (
             self._segment_paths() if self.connector.map_segments_access_group else None
         )
+
         for raw in self._paginate_devices():
             # `enrollment` records represent pending tokens before hardware checks in.
             if raw.get("subType") == "enrollment":
                 continue
+
             identifier = self.device_identifier(raw)
+
             if not identifier:
                 self.logger.warning(
                     "Device has no serial, UDID or ID, skipping", device_id=raw.get("id")
                 )
                 continue
+
+            with transaction.atomic():
+                connection = self.sync_device(raw, identifier, segment_paths)
+
             try:
-                with transaction.atomic():
-                    self.sync_device(raw, identifier, segment_paths)
+                connection.create_snapshot(self.convert_device_data(raw, segment_paths))
             except ValidationError as exc:
                 self.logger.warning(
                     "Failed to create snapshot for device", identifier=identifier, exc=exc
@@ -203,21 +246,25 @@ class AppliveryController(BaseController[DBC]):
         raw: dict[str, Any],
         identifier: str,
         segment_paths: dict[int, list[str]] | None,
-    ) -> None:
+    ) -> DeviceConnection:
         device = Device.get_or_create(
             identifier=identifier,
             name=self.device_name(raw, identifier),
             defaults={"expiring": False},
         )
+
         connection, _ = DeviceConnection.objects.update_or_create(
             device=device,
             connector=self.connector,
         )
+
         if self.connector.map_users:
             self.map_users(raw, device)
+
         if self.connector.map_segments_access_group and segment_paths is not None:
             self.map_access_group(raw, device, segment_paths)
-        connection.create_snapshot(self.convert_device_data(raw, segment_paths))
+
+        return connection
 
     # endregion
 
@@ -226,10 +273,13 @@ class AppliveryController(BaseController[DBC]):
     def device_identifier(self, raw: dict[str, Any]) -> str | None:
         """Serial first, so the device merges with Agent/Chrome/Fleet/Intune records for
         the same hardware. Android and BYOD enrollments can omit it."""
+
         summary = raw.get("summary") or {}
+
         for candidate in (summary.get("serialNumber"), summary.get("udid"), raw.get("id")):
             if candidate:
                 return str(candidate)
+
         return None
 
     def device_name(self, raw: dict[str, Any], identifier: str) -> str:
@@ -237,11 +287,11 @@ class AppliveryController(BaseController[DBC]):
         name = str(
             raw.get("displayName") or summary.get("name") or summary.get("hostname") or identifier
         )
-        # Device.get_or_create matches Q(identifier) | Q(name) and only *prefers* the
-        # identifier match, so two devices sharing the display name "iPhone" would
-        # collapse onto one row.
+
+        # We prevent `Device.get_or_create` from merging devices with the same name.
         if Device.objects.filter(name=name).exclude(identifier=identifier).exists():
             name = f"{name} ({identifier})"
+
         return name
 
     # endregion
@@ -252,14 +302,18 @@ class AppliveryController(BaseController[DBC]):
         """Bind the assigned Applivery user and prune stale bindings created by this
         connector. Manual bindings (`connector=None`) and bindings from other connectors
         are left untouched."""
+
         email = (raw.get("mdmUser") or {}).get("email")
         user = User.objects.filter(email__iexact=email).first() if email else None
+
         if not user:
             DeviceUserBinding.objects.filter(target=device, connector=self.connector).delete()
             return
+
         DeviceUserBinding.objects.filter(target=device, connector=self.connector).exclude(
             user=user
         ).delete()
+
         DeviceUserBinding.objects.update_or_create(
             target=device,
             user=user,
@@ -271,8 +325,10 @@ class AppliveryController(BaseController[DBC]):
         self, raw: dict[str, Any], device: Device, segment_paths: dict[int, list[str]]
     ) -> None:
         segment_id = raw.get("segmentId")
+
         if segment_id is None:
             return
+
         # DeviceAccessGroup.name is globally unique but segment names are unique only
         # among siblings, so use the full path. Look up by segment ID first so renames
         # in Applivery reuse the existing group rather than creating duplicates.
@@ -281,13 +337,32 @@ class AppliveryController(BaseController[DBC]):
         group = DeviceAccessGroup.objects.filter(
             attributes__contains={SEGMENT_ID_ATTRIBUTE: segment_id}
         ).first()
-        if not group:
+
+        if group:
+            if (
+                group.name != name
+                and not DeviceAccessGroup.objects.filter(name=name).exclude(pk=group.pk).exists()
+            ):
+                group.name = name
+                group.save(update_fields=["name"])
+        else:
+            existing = DeviceAccessGroup.objects.filter(name=name).first()
+
+            if existing and existing.attributes.get(SEGMENT_ID_ATTRIBUTE) not in (
+                None,
+                segment_id,
+            ):
+                name = f"{name} ({segment_id})"
+
             group, _ = DeviceAccessGroup.objects.get_or_create(name=name)
+
             if group.attributes.get(SEGMENT_ID_ATTRIBUTE) != segment_id:
                 group.attributes[SEGMENT_ID_ATTRIBUTE] = segment_id
                 group.save(update_fields=["attributes"])
+
         if device.access_group:
             return
+
         device.access_group = group
         device.save(update_fields=["access_group"])
 
@@ -310,13 +385,14 @@ class AppliveryController(BaseController[DBC]):
 
     def map_network(self, raw: dict[str, Any], summary: dict[str, Any]) -> dict[str, Any] | None:
         hostname = summary.get("hostname") or summary.get("name") or raw.get("displayName")
+
         if not hostname:
-            # hostname is required when the network block is present
             return None
+
         interfaces = []
         mac = summary.get("macAddress")
+
         if mac:
-            # hardware_address is required on an interface
             interfaces.append(
                 delete_none_values(
                     {
@@ -326,13 +402,15 @@ class AppliveryController(BaseController[DBC]):
                     }
                 )
             )
+
         return {"hostname": hostname, "interfaces": interfaces}
 
     def map_hardware(self, summary: dict[str, Any]) -> dict[str, Any] | None:
         serial = summary.get("serialNumber")
+
         if not serial:
-            # serial is required when the hardware block is present
             return None
+
         return delete_none_values(
             {
                 "serial": serial,
@@ -343,10 +421,12 @@ class AppliveryController(BaseController[DBC]):
 
     def map_policies(self, raw: dict[str, Any]) -> list[dict[str, Any]]:
         policies = []
+
         for field in _POLICY_FIELDS:
             policy = raw.get(field)
             if not policy:
                 continue
+
             policies.append(
                 delete_none_values(
                     {
@@ -357,6 +437,7 @@ class AppliveryController(BaseController[DBC]):
                     }
                 )
             )
+
         return policies
 
     def map_vendor(
@@ -372,6 +453,7 @@ class AppliveryController(BaseController[DBC]):
             if isinstance(compliance, dict) and isinstance(compliance.get("isCompliance"), bool)
             else None
         )
+
         return delete_none_values(
             {
                 # Lowercased alongside `udid` so AppliveryStageView lookups are case-consistent.
@@ -403,19 +485,21 @@ class AppliveryController(BaseController[DBC]):
         self, raw: dict[str, Any], segment_paths: dict[int, list[str]] | None
     ) -> dict[str, Any]:
         summary = raw.get("summary") or {}
+
         data = delete_none_values(
             {
                 "os": self.map_os(summary) or None,
                 "network": self.map_network(raw, summary),
                 "hardware": self.map_hardware(summary),
-                # Applivery evaluates no disk, firewall or software facts at all.
                 "disks": [],
                 "software": [],
                 "vendor": {self.vendor_identifier(): self.map_vendor(raw, segment_paths)},
             }
         )
+
         facts = DeviceFacts(data=data)
         facts.is_valid(raise_exception=True)
+
         return facts.validated_data
 
     # endregion

@@ -20,11 +20,15 @@ from authentik.flows.tests import FlowTestCase
 from authentik.lib.generators import generate_id
 from authentik.lib.tests.utils import load_fixture
 
+# region Constants
+
 TEST_PAGE_1 = loads(load_fixture("fixtures/devices_page_1.json"))
 TEST_RAW_DEVICE = TEST_PAGE_1["data"]["items"][0]
 DEVICE_SERIAL = TEST_RAW_DEVICE["summary"]["serialNumber"]  # Uppercase: "C02ZN123MD6R"
 DEVICE_ID = TEST_RAW_DEVICE["id"]  # Mixed case: "6601A1B2C3D4E5F600000001"
 DEVICE_UDID = TEST_RAW_DEVICE["summary"]["udid"]
+
+# endregion
 
 
 def _name(cn: str) -> x509.Name:
@@ -32,15 +36,20 @@ def _name(cn: str) -> x509.Name:
 
 
 class TestAppliveryStage(FlowTestCase):
+    # region Setup
+
     def setUp(self):
         super().setUp()
+
         self.connector = AppliveryConnector.objects.create(
             name=generate_id(),
             url="https://api.applivery.io/v1",
             organization_id="507f1f77bcf86cd799439011",
             token=generate_id(),
         )
+
         self.device = Device.objects.create(identifier=DEVICE_SERIAL, name=generate_id())
+
         DeviceConnection.objects.create(
             device=self.device, connector=self.connector
         ).create_snapshot(
@@ -48,6 +57,7 @@ class TestAppliveryStage(FlowTestCase):
         )
 
         self.ca_key = ec.generate_private_key(ec.SECP256R1())
+
         self.ca = (
             x509.CertificateBuilder()
             .subject_name(_name("Applivery test CA"))
@@ -82,23 +92,27 @@ class TestAppliveryStage(FlowTestCase):
             name=generate_id(),
             certificate_data=self.ca.public_bytes(serialization.Encoding.PEM).decode(),
         )
+
         self.connector.certificate_authorities.add(self.kp)
 
         self.flow = create_test_flow(FlowDesignation.AUTHENTICATION)
         self.stage = EndpointStage.objects.create(
             name=generate_id(), mode=StageMode.REQUIRED, connector=self.connector
         )
+
         FlowStageBinding.objects.create(target=self.flow, stage=self.stage, order=0)
 
     def _issue_cert(
         self, cn: str, san_entries: list[x509.GeneralName] | None = None
     ) -> x509.Certificate:
         dev_key = ec.generate_private_key(ec.SECP256R1())
+
         # `MTLSStageView.validate_cert()` uses `PolicyBuilder().build_client_verifier()`,
         # which requires a SubjectAlternativeName extension on every client certificate.
         effective_san = (
             san_entries if san_entries is not None else [x509.RFC822Name("alice@example.com")]
         )
+
         builder = (
             x509.CertificateBuilder()
             .subject_name(_name(cn))
@@ -114,19 +128,27 @@ class TestAppliveryStage(FlowTestCase):
             )
             .add_extension(x509.SubjectAlternativeName(effective_san), critical=False)
         )
+
         return builder.sign(self.ca_key, hashes.SHA256())
 
     def _get(self, cert: x509.Certificate):
         pem = cert.public_bytes(serialization.Encoding.PEM).decode()
+
         return self.client.get(
             reverse("authentik_api:flow-executor", kwargs={"flow_slug": self.flow.slug}),
             headers={"X-Forwarded-TLS-Client-Cert": "".join(pem.splitlines()[1:-1])},
         )
 
+    # endregion
+
+    # region Matching
+
     def test_match_by_cn_uppercase_serial(self):
         cert = self._issue_cert(cn=DEVICE_SERIAL)
+
         with self.assertFlowFinishes() as plan:
             self.assertEqual(self._get(cert).status_code, 200)
+
         self.assertEqual(plan().context[PLAN_CONTEXT_DEVICE], self.device)
 
     def test_match_by_san_uri(self):
@@ -134,8 +156,10 @@ class TestAppliveryStage(FlowTestCase):
             cn="unrelated-cn",
             san_entries=[x509.UniformResourceIdentifier(f"urn:device:applivery:id:{DEVICE_ID}")],
         )
+
         with self.assertFlowFinishes() as plan:
             self.assertEqual(self._get(cert).status_code, 200)
+
         self.assertEqual(plan().context[PLAN_CONTEXT_DEVICE], self.device)
 
     def test_match_by_udid_in_dns_san(self):
@@ -143,18 +167,26 @@ class TestAppliveryStage(FlowTestCase):
             cn="unrelated-cn",
             san_entries=[x509.DNSName(DEVICE_UDID)],
         )
+
         with self.assertFlowFinishes() as plan:
             self.assertEqual(self._get(cert).status_code, 200)
+
         self.assertEqual(plan().context[PLAN_CONTEXT_DEVICE], self.device)
+
+    # endregion
+
+    # region Rejection and scoping
 
     def test_uninterpolated_tag_fails_closed(self):
         cert = self._issue_cert(
             cn="{{device.serialNumber}}",
             san_entries=[x509.UniformResourceIdentifier("urn:device:applivery:id:{{device.id}}")],
         )
+
         with self.assertFlowFinishes() as plan:
             res = self._get(cert)
             self.assertStageResponse(res, self.flow, component="ak-stage-access-denied")
+
         self.assertNotIn(PLAN_CONTEXT_DEVICE, plan().context)
 
     def test_empty_values_fail_closed(self):
@@ -162,24 +194,32 @@ class TestAppliveryStage(FlowTestCase):
             cn="   ",
             san_entries=[x509.UniformResourceIdentifier("urn:device:applivery:id:")],
         )
+
         with self.assertFlowFinishes() as plan:
             res = self._get(cert)
             self.assertStageResponse(res, self.flow, component="ak-stage-access-denied")
+
         self.assertNotIn(PLAN_CONTEXT_DEVICE, plan().context)
 
     def test_not_found_required(self):
         cert = self._issue_cert(cn="UNKNOWN-SERIAL")
+
         with self.assertFlowFinishes() as plan:
             res = self._get(cert)
             self.assertStageResponse(res, self.flow, component="ak-stage-access-denied")
+
         self.assertNotIn(PLAN_CONTEXT_DEVICE, plan().context)
 
     def test_not_found_optional(self):
         self.stage.mode = StageMode.OPTIONAL
+
         self.stage.save()
+
         cert = self._issue_cert(cn="UNKNOWN-SERIAL")
+
         with self.assertFlowFinishes() as plan:
             self.assertEqual(self._get(cert).status_code, 200)
+
         self.assertIsNone(plan().context[PLAN_CONTEXT_DEVICE])
 
     def test_connector_scoping(self):
@@ -189,31 +229,51 @@ class TestAppliveryStage(FlowTestCase):
             organization_id="507f1f77bcf86cd799439022",
             token=generate_id(),
         )
+
         other.certificate_authorities.add(self.kp)
+
         self.stage.connector = other
+
         self.stage.save()
 
         cert = self._issue_cert(cn=DEVICE_SERIAL)
+
         with self.assertFlowFinishes() as plan:
             res = self._get(cert)
             self.assertStageResponse(res, self.flow, component="ak-stage-access-denied")
+
         self.assertNotIn(PLAN_CONTEXT_DEVICE, plan().context)
+
+    # endregion
+
+    # region Certificate authorities
 
     def test_brand_ca_fallback(self):
         cert = self._issue_cert(cn=DEVICE_SERIAL)
+
         self.connector.certificate_authorities.clear()
+
         Brand.objects.all().delete()
         create_test_brand().client_certificates.add(self.kp)
+
         with self.assertFlowFinishes() as plan:
             self.assertEqual(self._get(cert).status_code, 200)
+
         self.assertEqual(plan().context[PLAN_CONTEXT_DEVICE], self.device)
 
     def test_no_ca(self):
         cert = self._issue_cert(cn=DEVICE_SERIAL)
+
         self.connector.certificate_authorities.clear()
+
         Brand.objects.all().delete()
+
         create_test_brand()
+
         with self.assertFlowFinishes() as plan:
             res = self._get(cert)
             self.assertStageResponse(res, self.flow, component="ak-stage-access-denied")
+
         self.assertNotIn(PLAN_CONTEXT_DEVICE, plan().context)
+
+    # endregion
