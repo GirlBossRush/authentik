@@ -1,4 +1,5 @@
 import "#admin/endpoints/connectors/agent/AgentConnectorViewPage";
+import "#admin/endpoints/connectors/applivery/AppliveryConnectorViewPage";
 import "#admin/endpoints/connectors/fleet/FleetConnectorViewPage";
 import "#admin/endpoints/connectors/gdtc/GoogleChromeConnectorViewPage";
 import "#admin/endpoints/connectors/microsoft_intune/MicrosoftIntuneConnectorViewPage";
@@ -19,7 +20,7 @@ import { ifDefined } from "lit/directives/if-defined.js";
 
 @customElement("ak-endpoints-connector-view")
 export class ConnectorViewPage extends AKElement {
-    @property({ type: String })
+    @property({ type: String, attribute: "connector-id" })
     set connectorID(value: string) {
         aki(EndpointsApi)
             .endpointsConnectorsRetrieve({
@@ -41,19 +42,23 @@ export class ConnectorViewPage extends AKElement {
         switch (this.connector?.component) {
             case "ak-endpoints-connector-agent-form":
                 return html`<ak-endpoints-connector-agent-view
-                    connectorID=${ifDefined(this.connector.connectorUuid)}
+                    connector-id=${ifDefined(this.connector.connectorUuid)}
                 ></ak-endpoints-connector-agent-view>`;
+            case "ak-endpoints-connector-applivery-form":
+                return html`<ak-endpoints-connector-applivery-view
+                    connector-id=${ifDefined(this.connector.connectorUuid)}
+                ></ak-endpoints-connector-applivery-view>`;
             case "ak-endpoints-connector-fleet-form":
                 return html`<ak-endpoints-connector-fleet-view
-                    connectorID=${ifDefined(this.connector.connectorUuid)}
+                    connector-id=${ifDefined(this.connector.connectorUuid)}
                 ></ak-endpoints-connector-fleet-view>`;
             case "ak-endpoints-connector-gdtc-form":
                 return html`<ak-endpoints-connector-google-chrome-view
-                    connectorID=${ifDefined(this.connector.connectorUuid)}
+                    connector-id=${ifDefined(this.connector.connectorUuid)}
                 ></ak-endpoints-connector-google-chrome-view>`;
             case "ak-endpoints-connector-microsoft-intune-form":
                 return html`<ak-endpoints-connector-microsoft-intune-view
-                    connectorID=${ifDefined(this.connector.connectorUuid)}
+                    connector-id=${ifDefined(this.connector.connectorUuid)}
                 ></ak-endpoints-connector-microsoft-intune-view>`;
             default:
                 return html`<p>Invalid connector type ${this.connector?.component}</p>`;

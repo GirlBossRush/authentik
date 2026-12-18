@@ -17,6 +17,7 @@ import { APIError, parseAPIResponseError } from "#common/errors/network";
 
 import { AKElement } from "#elements/Base";
 import { setPageDetails } from "#elements/router/meta";
+import { SlottedTemplateResult } from "#elements/types";
 
 import { scheduleCard } from "#components/tasks/scheduleCard";
 import { taskCard } from "#components/tasks/taskCard";
@@ -24,26 +25,46 @@ import { taskCard } from "#components/tasks/taskCard";
 import { EndpointsApi, FleetConnector, ModelEnum } from "@goauthentik/api";
 
 import { msg } from "@lit/localize";
-import { CSSResult, html, nothing, PropertyValues } from "lit";
+import { CSSResult, html, PropertyValues } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 
 const FLEET_CONNECTOR_MODEL = ModelEnum.AuthentikEndpointsConnectorsFleetFleetconnector;
 
 @customElement("ak-endpoints-connector-fleet-view")
 export class FleetConnectorViewPage extends AKElement {
-    @property({ type: String })
-    public connectorId?: string;
+    public static styles: CSSResult[] = [
+        // ---
+        PFCard,
+        PFPage,
+        PFGrid,
+        PFButton,
+        PFDescriptionList,
+    ];
+
+    //#region Properties
+
+    @property({ type: String, attribute: "connector-id" })
+    public connectorID: string | null = null;
+
+    //#endregion
+
+    //#region State
 
     @state()
-    protected connector?: FleetConnector;
+    protected connector: FleetConnector | null = null;
 
     @state()
-    protected error?: APIError;
+    protected error: APIError | null = null;
 
-    static styles: CSSResult[] = [PFCard, PFPage, PFGrid, PFButton, PFDescriptionList];
+    //#endregion
 
-    protected fetchDevice(id: string) {
-        aki(EndpointsApi)
+    //#region Lifecycle
+
+    protected refresh(id: string): Promise<void> {
+        this.connector = null;
+        this.error = null;
+
+        return aki(EndpointsApi)
             .endpointsFleetConnectorsRetrieve({ connectorUuid: id })
             .then((conn) => {
                 this.connector = conn;
@@ -53,13 +74,13 @@ export class FleetConnectorViewPage extends AKElement {
             });
     }
 
-    public override willUpdate(changedProperties: PropertyValues<this>) {
-        if (changedProperties.has("connectorId") && this.connectorId) {
-            this.fetchDevice(this.connectorId);
+    public override willUpdate(changedProperties: PropertyValues<this>): void {
+        if (changedProperties.has("connectorID") && this.connectorID) {
+            this.refresh(this.connectorID);
         }
     }
 
-    public override updated(changed: PropertyValues<this>) {
+    public override updated(changed: PropertyValues<this>): void {
         super.updated(changed);
 
         setPageDetails({
@@ -69,22 +90,27 @@ export class FleetConnectorViewPage extends AKElement {
         });
     }
 
-    protected renderTabOverview(connector: FleetConnector) {
+    //#endregion
+
+    //#region Rendering
+
+    protected renderTabOverview(connector: FleetConnector): SlottedTemplateResult {
         return html`<div
             class="pf-c-page__main-section pf-m-no-padding-mobile pf-l-grid pf-m-gutter"
         >
             <div class="pf-l-grid__item pf-m-12-col pf-l-stack__item">
                 ${scheduleCard(FLEET_CONNECTOR_MODEL, connector.connectorUuid)}
             </div>
+
             <div class="pf-l-grid__item pf-m-12-col pf-l-stack__item">
                 ${taskCard(FLEET_CONNECTOR_MODEL, connector.connectorUuid)}
             </div>
-        </div> `;
+        </div>`;
     }
 
-    render() {
+    protected override render(): SlottedTemplateResult {
         if (!this.connector) {
-            return nothing;
+            return null;
         }
 
         return html`<ak-tabs routed>
@@ -97,6 +123,7 @@ export class FleetConnectorViewPage extends AKElement {
             >
                 ${this.renderTabOverview(this.connector)}
             </div>
+
             <div
                 role="tabpanel"
                 tabindex="0"
@@ -113,17 +140,20 @@ export class FleetConnectorViewPage extends AKElement {
                     </ak-object-changelog>
                 </div>
             </div>
+
             <ak-rbac-object-permission-page
                 role="tabpanel"
                 tabindex="0"
                 slot="page-permissions"
                 id="page-permissions"
                 aria-label=${msg("Permissions")}
-                model=${ModelEnum.AuthentikEndpointsConnectorsFleetFleetconnector}
+                model=${FLEET_CONNECTOR_MODEL}
                 objectPk=${this.connector.connectorUuid!}
             ></ak-rbac-object-permission-page>
-        </ak-tabs> `;
+        </ak-tabs>`;
     }
+
+    //#endregion
 }
 
 declare global {
