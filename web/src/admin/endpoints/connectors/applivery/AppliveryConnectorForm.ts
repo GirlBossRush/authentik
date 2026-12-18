@@ -23,10 +23,12 @@ export class AppliveryConnectorForm extends ModelForm<AppliveryConnector, string
             aki(EndpointsApi).endpointsAppliveryConnectorsRetrieve({
                 connectorUuid,
             }),
+
         create: (data: AppliveryConnector) =>
             aki(EndpointsApi).endpointsAppliveryConnectorsCreate({
                 appliveryConnectorRequest: data as unknown as AppliveryConnectorRequest,
             }),
+
         update: (connectorUuid: string, patchedAppliveryConnectorRequest: AppliveryConnector) =>
             aki(EndpointsApi).endpointsAppliveryConnectorsPartialUpdate({
                 connectorUuid,
@@ -44,6 +46,8 @@ export class AppliveryConnectorForm extends ModelForm<AppliveryConnector, string
               });
     }
 
+    //#region Rendering
+
     renderForm() {
         return html`<ak-text-input
                 name="name"
@@ -57,6 +61,7 @@ export class AppliveryConnectorForm extends ModelForm<AppliveryConnector, string
                 value=${this.instance?.name ?? ""}
                 required
             ></ak-text-input>
+
             <ak-switch-input
                 name="enabled"
                 label=${msg("Enabled", {
@@ -64,6 +69,7 @@ export class AppliveryConnectorForm extends ModelForm<AppliveryConnector, string
                 })}
                 ?checked=${this.instance?.enabled ?? true}
             ></ak-switch-input>
+
             <ak-form-group
                 label=${msg("Applivery settings", {
                     id: "endpoints.applivery.settings.label",
@@ -84,6 +90,7 @@ export class AppliveryConnectorForm extends ModelForm<AppliveryConnector, string
                             id: "endpoints.applivery.url.description",
                         })}
                     ></ak-text-input>
+
                     <ak-text-input
                         name="organizationId"
                         label=${msg("Organization ID", {
@@ -96,6 +103,7 @@ export class AppliveryConnectorForm extends ModelForm<AppliveryConnector, string
                             id: "endpoints.applivery.organization-id.description",
                         })}
                     ></ak-text-input>
+
                     <ak-secret-text-input
                         name="token"
                         label=${msg("Service Account token", {
@@ -111,6 +119,7 @@ export class AppliveryConnectorForm extends ModelForm<AppliveryConnector, string
                             id: "endpoints.applivery.token.description",
                         })}
                     ></ak-secret-text-input>
+
                     <ak-switch-input
                         name="mapUsers"
                         label=${msg("Map users", {
@@ -122,6 +131,7 @@ export class AppliveryConnectorForm extends ModelForm<AppliveryConnector, string
                             { id: "endpoints.applivery.map-users.description" },
                         )}
                     ></ak-switch-input>
+
                     <ak-switch-input
                         name="mapSegmentsAccessGroup"
                         label=${msg("Map segments to device access group", {
@@ -133,6 +143,7 @@ export class AppliveryConnectorForm extends ModelForm<AppliveryConnector, string
                             { id: "endpoints.applivery.map-segments.description" },
                         )}
                     ></ak-switch-input>
+
                     <ak-switch-input
                         name="includeRawPayload"
                         label=${msg("Include raw platform payload", {
@@ -144,6 +155,7 @@ export class AppliveryConnectorForm extends ModelForm<AppliveryConnector, string
                             { id: "endpoints.applivery.include-raw-payload.description" },
                         )}
                     ></ak-switch-input>
+
                     <ak-form-element-horizontal
                         label=${msg("Certificate authorities", {
                             id: "endpoints.applivery.certificate-authorities.label",
@@ -160,6 +172,7 @@ export class AppliveryConnectorForm extends ModelForm<AppliveryConnector, string
                                 id: "endpoints.applivery.certificate-authorities.selected.label",
                             })}
                         ></ak-dual-select-dynamic-selected>
+
                         <p class="pf-c-form__helper-text">
                             ${msg(
                                 "Certificate authorities which issue device certificates delivered by Applivery's SCEP Certificate Providers, used by the endpoint stage to validate certificates. If none are selected, the client certificates configured on the brand are used.",
@@ -170,6 +183,8 @@ export class AppliveryConnectorForm extends ModelForm<AppliveryConnector, string
                 </div>
             </ak-form-group>`;
     }
+
+    //#endregion
 }
 
 declare global {

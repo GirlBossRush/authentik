@@ -16,6 +16,7 @@ import { AKElement } from "#elements/Base";
 import { modalInvoker } from "#elements/dialogs";
 import { WithLicenseSummary } from "#elements/mixins/license";
 import { setPageDetails } from "#elements/router/meta";
+import { SlottedTemplateResult } from "#elements/types";
 
 import renderDescriptionList from "#components/DescriptionList";
 
@@ -24,24 +25,34 @@ import { AgentConnectorForm } from "#admin/endpoints/connectors/agent/AgentConne
 import { AgentConnector, EndpointsApi, ModelEnum } from "@goauthentik/api";
 
 import { msg } from "@lit/localize";
-import { CSSResult, html, nothing, PropertyValues } from "lit";
+import { CSSResult, html, PropertyValues } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 
 @customElement("ak-endpoints-connector-agent-view")
 export class AgentConnectorViewPage extends WithLicenseSummary(AKElement) {
-    @property({ type: String })
-    public connectorId?: string;
+    public static styles: CSSResult[] = [
+        // ---
+        PFCard,
+        PFPage,
+        PFGrid,
+        PFButton,
+        PFDescriptionList,
+    ];
+
+    @property({ type: String, attribute: "connector-id" })
+    public connectorID: string | null = null;
 
     @state()
-    protected connector?: AgentConnector;
+    protected connector: AgentConnector | null = null;
 
     @state()
-    protected error?: APIError;
+    protected error: APIError | null = null;
 
-    static styles: CSSResult[] = [PFCard, PFPage, PFGrid, PFButton, PFDescriptionList];
+    protected refresh(id: string) {
+        this.connector = null;
+        this.error = null;
 
-    protected fetchDevice(id: string) {
-        aki(EndpointsApi)
+        return aki(EndpointsApi)
             .endpointsAgentsConnectorsRetrieve({ connectorUuid: id })
             .then((conn) => {
                 this.connector = conn;
@@ -52,12 +63,12 @@ export class AgentConnectorViewPage extends WithLicenseSummary(AKElement) {
     }
 
     public override willUpdate(changedProperties: PropertyValues<this>) {
-        if (changedProperties.has("connectorId") && this.connectorId) {
-            this.fetchDevice(this.connectorId);
+        if (changedProperties.has("connectorID") && this.connectorID) {
+            this.refresh(this.connectorID);
         }
     }
 
-    updated(changed: PropertyValues<this>) {
+    protected override updated(changed: PropertyValues<this>): void {
         super.updated(changed);
 
         setPageDetails({
@@ -67,7 +78,7 @@ export class AgentConnectorViewPage extends WithLicenseSummary(AKElement) {
         });
     }
 
-    get statusLocalAuth(): boolean | undefined {
+    protected get statusLocalAuth(): boolean | undefined {
         if (!this.connector) return undefined;
 
         if (!this.hasEnterpriseLicense) return false;
@@ -75,13 +86,13 @@ export class AgentConnectorViewPage extends WithLicenseSummary(AKElement) {
         return this.connector.authorizationFlow !== null;
     }
 
-    get statusDeviceCompliance(): boolean | undefined {
+    protected get statusDeviceCompliance(): boolean | undefined {
         if (!this.connector) return undefined;
 
         return this.connector.challengeKey !== null;
     }
 
-    renderTabOverview() {
+    protected renderTabOverview() {
         return html`<div
             class="pf-c-page__main-section pf-m-no-padding-mobile pf-l-grid pf-m-gutter"
         >
@@ -139,12 +150,12 @@ export class AgentConnectorViewPage extends WithLicenseSummary(AKElement) {
                     .connector=${this.connector}
                 ></ak-endpoints-agent-enrollment-token-list>
             </div>
-        </div> `;
+        </div>`;
     }
 
-    render() {
+    protected override render(): SlottedTemplateResult {
         if (!this.connector) {
-            return nothing;
+            return null;
         }
 
         return html`<ak-tabs routed>
@@ -182,7 +193,7 @@ export class AgentConnectorViewPage extends WithLicenseSummary(AKElement) {
                 model=${ModelEnum.AuthentikEndpointsConnectorsAgentAgentconnector}
                 objectPk=${this.connector.connectorUuid!}
             ></ak-rbac-object-permission-page>
-        </ak-tabs> `;
+        </ak-tabs>`;
     }
 }
 

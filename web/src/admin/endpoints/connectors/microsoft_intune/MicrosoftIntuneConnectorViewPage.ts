@@ -15,28 +15,49 @@ import { APIError, parseAPIResponseError } from "#common/errors/network";
 
 import { AKElement } from "#elements/Base";
 import { setPageDetails } from "#elements/router/meta";
+import { SlottedTemplateResult } from "#elements/types";
 
 import { EndpointsApi, MicrosoftIntuneConnector, ModelEnum } from "@goauthentik/api";
 
 import { msg } from "@lit/localize";
-import { CSSResult, html, nothing, PropertyValues } from "lit";
+import { CSSResult, html, PropertyValues } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 
 @customElement("ak-endpoints-connector-microsoft-intune-view")
 export class MicrosoftIntuneConnectorViewPage extends AKElement {
-    @property({ type: String })
-    public connectorId?: string;
+    public static styles: CSSResult[] = [
+        // ---
+        PFCard,
+        PFPage,
+        PFGrid,
+        PFButton,
+        PFDescriptionList,
+    ];
+
+    //#region Properties
+
+    @property({ type: String, attribute: "connector-id" })
+    public connectorID: string | null = null;
+
+    //#endregion
+
+    //#region State
 
     @state()
-    protected connector?: MicrosoftIntuneConnector;
+    protected connector: MicrosoftIntuneConnector | null = null;
 
     @state()
-    protected error?: APIError;
+    protected error: APIError | null = null;
 
-    static styles: CSSResult[] = [PFCard, PFPage, PFGrid, PFButton, PFDescriptionList];
+    //#endregion
 
-    protected fetchDevice(id: string) {
-        aki(EndpointsApi)
+    //#region Lifecycle
+
+    protected refresh(id: string): Promise<void> {
+        this.connector = null;
+        this.error = null;
+
+        return aki(EndpointsApi)
             .endpointsMicrosoftIntuneConnectorsRetrieve({ connectorUuid: id })
             .then((conn) => {
                 this.connector = conn;
@@ -46,13 +67,13 @@ export class MicrosoftIntuneConnectorViewPage extends AKElement {
             });
     }
 
-    public override willUpdate(changedProperties: PropertyValues<this>) {
-        if (changedProperties.has("connectorId") && this.connectorId) {
-            this.fetchDevice(this.connectorId);
+    public override willUpdate(changedProperties: PropertyValues<this>): void {
+        if (changedProperties.has("connectorID") && this.connectorID) {
+            this.refresh(this.connectorID);
         }
     }
 
-    public override updated(changed: PropertyValues<this>) {
+    public override updated(changed: PropertyValues<this>): void {
         super.updated(changed);
 
         setPageDetails({
@@ -62,9 +83,13 @@ export class MicrosoftIntuneConnectorViewPage extends AKElement {
         });
     }
 
-    render() {
+    //#endregion
+
+    //#region Rendering
+
+    protected override render(): SlottedTemplateResult {
         if (!this.connector) {
-            return nothing;
+            return null;
         }
 
         return html`<ak-tabs routed>
@@ -84,6 +109,7 @@ export class MicrosoftIntuneConnectorViewPage extends AKElement {
                     </ak-object-changelog>
                 </div>
             </div>
+
             <ak-rbac-object-permission-page
                 role="tabpanel"
                 tabindex="0"
@@ -93,8 +119,10 @@ export class MicrosoftIntuneConnectorViewPage extends AKElement {
                 model=${ModelEnum.AuthentikEndpointsConnectorsMicrosoftIntuneMicrosoftintuneconnector}
                 objectPk=${this.connector.connectorUuid!}
             ></ak-rbac-object-permission-page>
-        </ak-tabs> `;
+        </ak-tabs>`;
     }
+
+    //#endregion
 }
 
 declare global {
